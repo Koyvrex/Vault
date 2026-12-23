@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-HHCg9GA8Zr7zMyHJbab31VrD3u/UPHZlp00dttIcjHQ='; style-src 'unsafe-inline'; connect-src https://api.pwnedpasswords.com; img-src data:; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Personal Vault</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#171a21;--mut:#626a78;--line:#dde0e6;--acc:#2f5fe0;--bad:#c2321f;--warn:#9a6200;--ok:#1c7c4a}
+[data-theme=dark]{--bg:#0f1116;--card:#181b22;--ink:#e8eaf0;--mut:#9aa2b1;--line:#2a2f3a;--acc:#6d93ff;--bad:#ff7b6b;--warn:#e9b04b;--ok:#54cf90}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:22px;margin:0 0 14px}h2{font-size:16px;margin:22px 0 8px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button.p{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button.d{color:var(--bad)}
+input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:16px}
+input[type=checkbox],input[type=radio]{width:auto}
+input[type=range]{padding:0}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+label{display:block;margin:10px 0 0;font-size:13px;color:var(--mut)}
+label input,label select,label textarea{color:var(--ink);margin-top:3px}
+a{color:var(--acc)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}
+.mut{color:var(--mut);font-size:13px}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.auth{max-width:420px;margin:7vh auto;padding:0 16px}
+#app{display:flex;min-height:100vh}
+nav{width:210px;flex:none;border-right:1px solid var(--line);background:var(--card);padding:14px 10px}
+nav b{display:block;padding:4px 10px 12px;font-size:17px}
+nav button{display:block;width:100%;text-align:left;border:0;background:none;margin:1px 0}
+nav button.on{background:var(--acc);color:#fff}
+main{flex:1;min-width:0;padding:18px;max-width:1100px}
+.top{display:flex;gap:8px;margin-bottom:16px}.top input{background:var(--card)}
+#menu{display:none}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.stat{text-align:left;padding:14px;border-radius:12px}.stat strong{display:block;font-size:28px}
+.item{display:flex;gap:10px;align-items:center;padding:11px 4px;border-top:1px solid var(--line);flex-wrap:wrap}
+.item:first-child{border-top:0}
+.tag{font-size:12px;border:1px solid currentColor;border-radius:20px;padding:0 8px;white-space:nowrap}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;width:min(620px,94vw);max-height:92vh;padding:18px}
+dialog::backdrop{background:#000a}
+code,.secret{font-family:ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:8px;display:none;z-index:9;max-width:90vw}
+@media(max-width:800px){nav{position:fixed;inset:0 auto 0 0;z-index:5;overflow:auto;display:none}nav.open{display:block;box-shadow:0 0 40px #000a}#menu{display:block}main{padding:12px}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+const ITER=600000, enc=new TextEncoder(), dec=new TextDecoder();
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid=()=>crypto.randomUUID?crypto.randomUUID():[...rnd(16)].map(b=>b.toString(16).padStart(2,'0')).join('');
+const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+const b64=u=>{let s='';u=new Uint8Array(u);for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode(...u.subarray(i,i+8192));return btoa(s)};
+const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const now=()=>new Date().toISOString(), day=d=>d?new Date(d).toLocaleDateString():'—';
+
+/* ---------- storage ---------- */
+let dbp;
+function idb(mode,fn){
+  dbp??=new Promise((ok,no)=>{const r=indexedDB.open('personal-vault',1);r.onupgradeneeded=()=>r.result.createObjectStore('v',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+  return dbp.then(db=>new Promise((ok,no)=>{const t=db.transaction('v',mode);let out;fn(t.objectStore('v'),v=>out=v,t);t.oncomplete=()=>ok(out);t.onerror=t.onabort=()=>no(t.error||new Error('conflict'))}));
+}
+const allVaults=()=>idb('readonly',(s,set)=>{s.getAll().onsuccess=e=>set(e.target.result)});
+
+/* ---------- crypto ---------- */
+async function kek(secret,salt,iter){
+  const k=await crypto.subtle.importKey('raw',enc.encode(secret.normalize('NFKC')),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function seal(key,bytes,aad){const iv=rnd(12);return{iv:b64(iv),ct:b64(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(aad)},key,bytes))}}
+const open_=(key,box,aad)=>crypto.subtle.decrypt({name:'AES-GCM',iv:un64(box.iv),additionalData:enc.encode(aad)},key,un64(box.ct));
+async function wrap(secret,raw,id){const salt=rnd(16);return{salt:b64(salt),iter:ITER,...await seal(await kek(secret,salt,ITER),raw,id)}}
+async function unwrap(secret,w,id){
+  if(!(w.iter>=100000&&w.iter<=5000000))throw new Error('bad file');
+  return new Uint8Array(await open_(await kek(secret,un64(w.salt),w.iter),w,id));
+}
+const newRecoveryKey=()=>[...rnd(20)].map(b=>b.toString(16).padStart(2,'0')).join('').toUpperCase().match(/.{5}/g).join('-');
+const normRK=s=>s.toUpperCase().replace(/[^0-9A-F]/g,'');
+const aesKey=raw=>crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);
+/* Fresh data key + recovery key, wrapped under the master password */
+async function makeKeys(pw,id){
+  const raw=rnd(32), rk=newRecoveryKey();
+  const out={key:await aesKey(raw),rk,pw:await wrap(pw,raw,id),rec:await wrap(normRK(rk),raw,id)};
+  raw.fill(0);return out;
+}
+async function openRecord(rec,secret,viaRecovery){
+  const raw=await unwrap(viaRecovery?normRK(secret):secret,viaRecovery?rec.rec:rec.pw,rec.id);
+  const key=await aesKey(raw);raw.fill(0);
+  return{key,data:JSON.parse(dec.decode(await open_(key,rec.data,rec.id)))};
+}
+
+/* ---------- state ---------- */
+let S=null, view='Dashboard', query='', filter='', folderF='', saving=Promise.resolve(), idleAt=Date.now(), clipTimer, fails=0;
+const emptyData=()=>({records:[],folders:['Personal','Business','Financial','Banking','Emails','Social media','Gaming','Shopping','Education','Work','Subscriptions','Cryptocurrency','Important accounts'],settings:{lockMin:5,clipSec:30,theme:'dark'},lastBackup:null});
+function save(){
+  const s=S;
+  const job=saving.then(async()=>{
+    const data=await seal(s.key,enc.encode(JSON.stringify(s.data)),s.rec.id);
+    const next={...s.rec,data,rev:s.rec.rev+1,updated:now()};
+    await idb('readwrite',(st,_,t)=>{st.get(next.id).onsuccess=e=>{if(!e.target.result||e.target.result.rev!==s.rec.rev)t.abort();else st.put(next)}});
+    s.rec=next;
+  });
+  saving=job.catch(()=>{});
+  return job.catch(e=>{lock();alert('Your last change was NOT saved (the vault changed in another tab, or storage failed). The vault was locked; unlock and try again.');throw e});
+}
+function lock(){
+  S=null;query=filter=folderF='';view='Dashboard';if(clipTimer){clearTimeout(clipTimer);clipTimer=0;navigator.clipboard?.writeText('').catch(()=>{})}
+  $('#dlg').close();$('#dlg').innerHTML='';authScreen();
+}
+function checkIdle(){if(S&&S.data.settings.lockMin>0&&Date.now()-idleAt>S.data.settings.lockMin*60000)lock()}
+setInterval(checkIdle,5000);
+document.addEventListener('visibilitychange',checkIdle);
+for(const ev of['pointerdown','keydown','input','wheel','touchstart'])addEventListener(ev,()=>{checkIdle();idleAt=Date.now()},{capture:true,passive:true});
+
+/* ---------- field definitions ---------- */
+const CATS=['Social media','Gaming','Shopping','Banking','Financial services','Cryptocurrency','Streaming','Subscriptions','Education','Work','Business','Cloud storage','Developer accounts','Other'];
+const TFA=['Unknown','Not enabled','Enabled (I verified it)','Not supported'];
+const SEC=[
+ ['_h','Two-factor authentication'],['tfa','Status','select',TFA],['tfaMethod','Method','select',['','Authenticator app','Security key','Passkey','SMS','Email']],['authApp','Authenticator app'],['totp','Authenticator setup secret','secret'],['codes','Recovery / backup codes','secretarea'],['keys','Security keys'],['backupMethod','Backup sign-in method'],
+ ['_h','Account recovery'],['recEmail','Recovery email','email'],['recPhone','Recovery phone','tel'],['recInfo','Recovery instructions','secretarea'],['devices','Trusted devices','area'],['recStatus','Recovery status','select',['Not reviewed','Complete','Incomplete','Lost access']]];
+const TYPES={
+ account:{label:'account',fields:[['name','Website or app name','text',null,1],['url','Website URL','url'],['username','Username'],['email','Email used for this account','emailref'],['password','Password','password'],['category','Category','select',CATS],['registered','Registration date','date'],...SEC,['_h','Notes'],['notes','Notes','area']]},
+ email:{label:'email address',fields:[['name','Email address','email',null,1],['provider','Provider','select',['Gmail','Outlook','Yahoo Mail','iCloud Mail','Proton Mail','Custom']],['customProvider','Custom provider name'],['category','Category','select',['Personal','Business','Work','School','Shopping','Gaming','Social media']],['username','Username'],['password','Password','password'],['linked','…or use the password from this account','linked'],['registered','Account creation date','date'],['services','Other associated websites and services','area'],['status','Account status','select',['Active','Rarely used','Inactive','Closed','Compromised']],...SEC,['_h','Notes'],['notes','Notes','area']]},
+ personal:{label:'personal record',fields:[['name','Title (e.g. Home address)','text',null,1],['category','Type','select',['Full name','Address','Phone number','Email address','Identification','Membership','Customer account number','License','Software license','Reference number','Other']],['value','Value','secretarea'],['expires','Expiry date','date'],['notes','Notes','secretarea']]},
+ note:{label:'secure note',fields:[['name','Title','text',null,1],['category','Type','select',['Personal','Account information','Recovery instructions','Security','Business','Private reference']],['body','Note','secretarea']]}};
+const recs=t=>S.data.records.filter(r=>!t||r.type===t);
+const byId=id=>S.data.records.find(r=>r.id===id);
+const logins=()=>S.data.records.filter(r=>r.type==='account'||r.type==='email');
+const pwOf=r=>r.f.password||(r.f.linked&&byId(r.f.linked)?.f.password)||'';
+const emailOf=r=>r.type==='email'?r.f.name:(r.f.email||'');
+const host=u=>{try{return new URL(/^\w+:\/\//.test(u)?u:'https://'+u).hostname.replace(/^www\./,'').toLowerCase()}catch{return''}};
+
+/* ---------- analysis ---------- */
+const COMMON=new Set('password passw0rd 123456 1234567 12345678 123456789 1234567890 qwerty qwertyuiop abc123 111111 123123 iloveyou admin welcome monkey dragon letmein football baseball sunshine princess master shadow superman batman trustno1 starwars whatever freedom secret login hello charlie michael jennifer jordan hunter soccer summer winter spring autumn liverpool chelsea arsenal pokemon naruto computer internet killer pepper ginger cookie cheese coffee flower mustang access changeme default zaq12wsx 1qaz2wsx q1w2e3r4 asdfgh asdfghjkl zxcvbnm 654321 000000 121212 666666 696969 112233 987654321 password1 qwerty123 1q2w3e4r aaaaaa'.split(' '));
+function strength(p,ctx=[]){
+  if(!p)return{bits:0,weak:false,label:'',common:false};
+  const low=p.toLowerCase(), leet=low.replace(/[@4]/g,'a').replace(/0/g,'o').replace(/[1!]/g,'i').replace(/3/g,'e').replace(/[$5]/g,'s');
+  const stem=s=>s.replace(/[\d\W_]+$/,'');
+  const common=[low,stem(low),leet,stem(leet)].some(x=>COMMON.has(x));
+  const pool=(/[a-z]/.test(p)?26:0)+(/[A-Z]/.test(p)?26:0)+(/\d/.test(p)?10:0)+(/[^a-zA-Z0-9]/.test(p)?32:0);
+  let len=[...p].length;
+  len-=(p.match(/(.)\1{2,}/g)||[]).reduce((n,m)=>n+m.length-1,0);
+  for(const seq of['abcdefghijklmnopqrstuvwxyz','01234567890','qwertyuiop','asdfghjkl','zxcvbnm'])for(let i=0;i+4<=seq.length;i++)if(low.includes(seq.slice(i,i+4)))len-=2;
+  for(const c of ctx){const w=String(c||'').toLowerCase().split('@')[0];if(w.length>3&&low.includes(w))len-=w.length-1}
+  let bits=Math.max(0,len)*Math.log2(pool||1);
+  if(common)bits=Math.min(bits,20);
+  const weak=common||[...p].length<10||bits<55;
+  return{bits:Math.round(bits),weak,common,label:weak?'Weak':bits<80?'Fair':'Strong'};
+}
+function analyze(){
+  const L=logins(), seen=new Map();
+  for(const r of L)if(r.f.password)(seen.get(r.f.password)||seen.set(r.f.password,[]).get(r.f.password)).push(r.id);
+  const reused=new Set([...seen.values()].filter(a=>a.length>1).flat());
+  const dupKey=new Map();
+  for(const r of recs('account')){const k=(host(r.f.url||'')||r.f.name.toLowerCase())+'|'+(r.f.username||r.f.email||'').toLowerCase();(dupKey.get(k)||dupKey.set(k,[]).get(k)).push(r.id)}
+  const dup=new Set([...dupKey.values()].filter(a=>a.length>1).flat());
+  const info=new Map();
+  for(const r of L){
+    const p=pwOf(r), st=strength(p,[r.f.name,r.f.username,r.f.email]), f=r.f;
+    const on=f.tfa===TFA[2];
+    const noRec=['Incomplete','Lost access'].includes(f.recStatus)||!(f.recEmail||f.recPhone||f.codes)||(on&&!(f.codes||f.keys||f.backupMethod));
+    info.set(r.id,{weak:st.weak,common:st.common,short:!!p&&[...p].length<12,reused:reused.has(r.id),breached:r.breach?.count>0&&r.breach.pwAt===r.pwChanged,no2fa:!on&&f.tfa!=='Not supported',noRec,dup:dup.has(r.id),old:!!p&&Date.now()-new Date(r.pwChanged||r.created)>365*864e5,strength:st});
+  }
+  const n=L.length, frac=k=>L.filter(r=>info.get(r.id)[k]).length/n;
+  const score=n?Math.max(0,Math.round(100-35*frac('weak')-25*frac('reused')-25*frac('breached')-10*frac('no2fa')-5*frac('noRec'))):null;
+  return{info,score,count:k=>L.filter(r=>info.get(r.id)[k]).length};
+}
+
+/* ---------- auth screens ---------- */
+async function authScreen(mode){
+  document.documentElement.dataset.theme='dark';
+  const root=$('#root');
+  if(!window.indexedDB||!crypto.subtle){root.innerHTML='<div class="auth card">This browser cannot run the vault securely (no storage or encryption support). Open the file in a current Chrome, Edge or Firefox.</div>';return}
+  let list;try{list=await allVaults()}catch{root.innerHTML='<div class="auth card">Browser storage is blocked (private window?). Nothing can be saved here.</div>';return}
+  if(S)return;
+  mode||=list.length?'unlock':'create';
+  const opts=list.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
+  const pwf=(n,l,ac)=>`<label>${l}<input type="password" name="${n}" autocomplete="${ac}" required></label>`;
+  root.innerHTML=`<div class="auth"><h1>🔐 Personal Vault</h1><form class="card" id="authf" data-mode="${mode}">${
+   mode==='create'?`<label>Vault name (not encrypted)<input name="label" required maxlength="40"></label>${pwf('pw','Master password (12+ characters)','new-password')}${pwf('pw2','Repeat master password','new-password')}<p class="warn mut"><b>There is no reset.</b> If you lose both the master password and the recovery key shown next, your encrypted information is permanently inaccessible.</p><button class="p">Create vault</button>`
+  :mode==='restore'?`<label>Backup file<input type="file" name="file" accept=".vault,.json" required></label>${pwf('pw','Master password of that backup','current-password')}<button class="p">Restore as new vault</button>`
+  :`<label>Vault<select name="vid">${opts}</select></label>${mode==='recover'?'<label>Recovery key<input name="rk" autocomplete="off" required></label>'+pwf('pw','New master password (12+ characters)','new-password')+pwf('pw2','Repeat new password','new-password'):pwf('pw','Master password','current-password')}<button class="p">${mode==='recover'?'Recover vault':'Unlock'}</button>`
+  }<p class="bad" id="err" role="alert"></p></form><div class="row">${mode!=='unlock'&&list.length?'<button data-a="auth" data-v="unlock">Unlock</button>':''}${mode!=='create'?'<button data-a="auth" data-v="create">New vault</button>':''}${mode==='unlock'?'<button data-a="auth" data-v="recover">Use recovery key</button>':''}${mode!=='restore'?'<button data-a="auth" data-v="restore">Restore backup</button>':''}</div></div>`;
+}
+function readBackup(text){
+  const j=JSON.parse(text), v=j.vault;
+  if(j.format!=='personal-vault-backup'||!v?.pw?.ct||!v?.data?.ct||typeof v.id!=='string')throw new Error('Not a vault backup file.');
+  return v;
+}
+async function onAuth(form){
+  const d=new FormData(form), mode=form.dataset.mode, btn=form.querySelector('button.p'), err=$('#err');
+  btn.disabled=true;err.textContent='';
+  try{
+    const pw=d.get('pw');
+    if((mode==='create'||mode==='recover')){
+      if([...pw].length<12||strength(pw).common)throw new Error('Use at least 12 characters and avoid common passwords. A 4-word passphrase works well.');
+      if(pw!==d.get('pw2'))throw new Error('Passwords do not match.');
+    }
+    navigator.storage?.persist?.();
+    if(mode==='create'){
+      const id=uid(), k=await makeKeys(pw,id), data=emptyData();
+      const rec={id,label:d.get('label').trim(),rev:1,updated:now(),pw:k.pw,rec:k.rec,data:await seal(k.key,enc.encode(JSON.stringify(data)),id)};
+      await idb('readwrite',s=>s.add(rec));
+      enter({rec,key:k.key,data});showRecovery(k.rk);return;
+    }
+    if(mode==='restore'){
+      const v=readBackup(await d.get('file').text());
+      const o=await openRecord(v,pw);
+      const list=await allVaults();
+      if(list.some(x=>x.id===v.id))throw new Error('This vault already exists on this device. Unlock it and use Backup & import to restore.');
+      await idb('readwrite',s=>s.add(v));enter({rec:v,...o});return;
+    }
+    const rec=(await allVaults()).find(v=>v.id===d.get('vid'));
+    if(fails>2)await new Promise(r=>setTimeout(r,Math.min(30000,1000*2**(fails-3))));
+    const o=await openRecord(rec,mode==='recover'?d.get('rk'):pw,mode==='recover');
+    fails=0;enter({rec,...o});
+    if(mode==='recover'){await rekey(pw)}
+  }catch(e){
+    if(e.name==='OperationError'){fails++;err.textContent=mode==='recover'?'That recovery key is not correct.':'Wrong password, or the data is damaged.'}
+    else err.textContent=e.message;
+    btn.disabled=false;
+  }
+}
+async function rekey(pw){
+  const k=await makeKeys(pw,S.rec.id);
+  S.key=k.key;S.rec={...S.rec,pw:k.pw,rec:k.rec};
+  await save();showRecovery(k.rk);
+}
+function enter(s){S=s;idleAt=Date.now();shell();render()}
+function showRecovery(rk){
+  modal(`<h1>Save your recovery key</h1><p>Write it on paper and store it somewhere safe. It opens this vault if you forget the master password. <b>It is shown only once.</b></p><p class="card"><code id="rk">${rk}</code></p><p class="warn mut">Lose both and the data is gone for good. Anyone with this key and your vault file can read everything.</p><button class="p" data-a="close">I have saved it</button>`);
+}
+
+/* ---------- shell and views ---------- */
+const NAV=['Dashboard','Passwords','Emails','Personal info','Secure notes','Overview','Two-factor','Recovery','Folders','Generator','Security','Backup & import','Settings'];
+function shell(){
+  $('#root').innerHTML=`<div id="app"><nav aria-label="Main"><b>🔐 ${esc(S.rec.label)}</b>${NAV.map(n=>`<button data-a="nav" data-v="${n}">${n}</button>`).join('')}<button data-a="lock">🔒 Lock now</button></nav><main><div class="top"><button id="menu" data-a="menu" aria-label="Menu">☰</button><input id="q" type="search" placeholder="Search name, email, username, site, folder, tag" autocomplete="off"><button data-a="lock" aria-label="Lock vault">🔒</button></div><div id="view"></div></main></div>`;
+  document.documentElement.dataset.theme=S.data.settings.theme;
+}
+const FILTERS={added:'Recently added',modified:'Recently modified',fav:'Favorites',weak:'Weak passwords',reused:'Reused passwords',improve:'Needs security work',no2fa:'Missing 2FA',noRec:'Incomplete recovery',dup:'Possible duplicates',old:'Password over 1 year old'};
+function select(types){
+  const A=analyze(), q=query.trim().toLowerCase();
+  let L=S.data.records.filter(r=>!types||types.includes(r.type));
+  if(q)L=L.filter(r=>[r.f.name,r.f.email,r.f.username,r.f.url,r.f.category,r.folder,...r.tags,r.type==='note'?r.f.body:''].join('\n').toLowerCase().includes(q));
+  if(folderF)L=L.filter(r=>r.folder===folderF);
+  const i=r=>A.info.get(r.id)||{};
+  if(filter==='fav')L=L.filter(r=>r.fav);
+  else if(filter==='added'||filter==='modified'){const k=filter==='added'?'created':'modified';L=L.filter(r=>Date.now()-new Date(r[k])<30*864e5).sort((a,b)=>b[k].localeCompare(a[k]))}
+  else if(filter==='improve')L=L.filter(r=>{const x=i(r);return x.weak||x.reused||x.breached||x.no2fa});
+  else if(filter)L=L.filter(r=>i(r)[filter]);
+  if(filter!=='added'&&filter!=='modified')L.sort((a,b)=>a.f.name.localeCompare(b.f.name));
+  return{L,A};
+}
+const badge=(c,t)=>`<span class="tag ${c}">${t}</span>`;
+function itemRow(r,A){
+  const x=A.info.get(r.id)||{};
+  const sub=r.type==='account'?[r.f.username||r.f.email,host(r.f.url||'')]:r.type==='email'?[r.f.provider,r.f.category,r.f.status,recs('account').filter(a=>(a.f.email||'').toLowerCase()===r.f.name.toLowerCase()).length+' linked accounts']:[r.f.category];
+  return`<div class="item"><div class="grow"><b>${r.fav?'★ ':''}${esc(r.f.name)}</b><div class="mut">${esc([...sub,r.folder,...r.tags.map(t=>'#'+t)].filter(Boolean).join(' · '))}</div><div class="row">${x.breached?badge('bad','Breached'):''}${x.weak?badge('bad','Weak'):''}${x.reused?badge('warn','Reused'):''}${x.dup?badge('warn','Duplicate?'):''}</div></div>${pwOf(r)?`<button data-a="copyf" data-id="${r.id}" data-k="password">Copy password</button>`:''}<button data-a="view" data-id="${r.id}">Open</button></div>`;
+}
+function listView(title,type){
+  const{L,A}=select(type?[type]:null);
+  const opt=(v,t,c)=>`<option value="${esc(v)}" ${v===c?'selected':''}>${esc(t)}</option>`;
+  return`<div class="row"><h1 class="grow">${title}</h1>${type?`<button class="p" data-a="add" data-v="${type}">+ Add ${TYPES[type].label}</button>`:''}</div><div class="row"><select id="filter" aria-label="Filter" style="width:auto">${opt('','All records',filter)}${Object.entries(FILTERS).map(([k,v])=>opt(k,v,filter)).join('')}</select><select id="folderF" aria-label="Folder" style="width:auto">${opt('','All folders',folderF)}${S.data.folders.map(f=>opt(f,f,folderF)).join('')}</select></div><div class="card" style="margin-top:10px">${L.map(r=>itemRow(r,A)).join('')||'<p class="mut">Nothing here'+(query||filter||folderF?' matches.':' yet.')+'</p>'}</div>`;
+}
+const VIEWS={
+ Dashboard(){
+  const A=analyze(), L=logins();
+  const stat=(n,l,go,f='')=>`<button class="stat" data-a="nav" data-v="${go}" data-f="${f}"><strong>${n}</strong><span class="mut">${l}</span></button>`;
+  const recent=(k,title)=>{const r=S.data.records.filter(r=>r[k]).sort((a,b)=>b[k].localeCompare(a[k])).slice(0,5);return`<h2>${title}</h2><div class="card">${r.map(r=>`<div class="item"><span class="grow">${esc(r.f.name)} <span class="mut">${TYPES[r.type].label} · ${day(r[k])}</span></span><button data-a="view" data-id="${r.id}">Open</button></div>`).join('')||'<p class="mut">None yet.</p>'}</div>`};
+  return`<h1>Dashboard</h1><div class="stats">${stat(A.score??'—','Security score / 100','Security')}${stat(recs('account').length,'Saved accounts','Passwords')}${stat(L.filter(pwOf).length,'Saved passwords','Passwords')}${stat(new Set(L.map(r=>emailOf(r).toLowerCase()).filter(Boolean)).size,'Email addresses','Emails')}${stat(new Set(recs('account').map(r=>host(r.f.url||'')||r.f.name.toLowerCase())).size,'Websites and apps','Overview')}${stat(A.count('weak'),'Weak passwords','Overview','weak')}${stat(A.count('reused'),'Reused passwords','Overview','reused')}${stat(A.count('no2fa'),'Missing 2FA','Two-factor')}</div>${!S.data.lastBackup&&S.data.records.length?'<p class="card warn">You have no backup yet. Clearing browser data would erase this vault. Go to Backup & import.</p>':''}${recent('modified','Recently updated')}${recent('accessed','Recently accessed')}`;
+ },
+ 'Passwords':()=>listView('Passwords & accounts','account'),
+ 'Emails':()=>listView('Email addresses','email')+'<p class="mut">This app never connects to or reads your mailbox.</p>',
+ 'Personal info':()=>listView('Personal information','personal'),
+ 'Secure notes':()=>listView('Secure notes','note'),
+ Overview(){
+  const{L,A}=select(['account','email']);
+  return`<h1>Digital account overview</h1><select id="filter" aria-label="Filter" style="width:auto"><option value="">All accounts</option>${Object.entries(FILTERS).map(([k,v])=>`<option value="${k}" ${k===filter?'selected':''}>${v}</option>`).join('')}</select><div class="card scroll" style="margin-top:10px"><table><tr>${['Account','Email','Username','Website','Password','Recovery','2FA','Updated','Flags'].map(h=>`<th>${h}</th>`).join('')}</tr>${L.map(r=>{const x=A.info.get(r.id);return`<tr><td><button data-a="view" data-id="${r.id}">${esc(r.f.name)}</button></td><td>${esc(emailOf(r))}</td><td>${esc(r.f.username)}</td><td>${esc(host(r.f.url||''))}</td><td>${pwOf(r)?esc(x.strength.label):'Not saved'}</td><td>${x.noRec?'Incomplete':'On file'}</td><td>${esc(r.f.tfa||'Unknown')}</td><td>${day(r.modified)}</td><td>${[x.dup&&'duplicate?',x.old&&'old password',Date.now()-new Date(r.modified)>365*864e5&&'outdated?'].filter(Boolean).join(', ')}</td></tr>`}).join('')}</table></div>`;
+ },
+ 'Two-factor'(){return secList('Two-factor authentication','Status is only what you record here. Mark it enabled after you have checked on the site.',r=>[r.f.tfa||'Unknown',r.f.tfaMethod,r.f.authApp,r.f.codes?'codes saved':'no codes',r.f.keys&&'security key',r.f.backupMethod&&'backup method'],'no2fa','Not protected or unconfirmed')},
+ Recovery(){return secList('Account recovery','Incomplete means no recovery email, phone or codes; 2FA with no backup; or you marked it so.',r=>[r.f.recEmail&&'email',r.f.recPhone&&'phone',r.f.codes&&'codes',r.f.keys&&'security key',r.f.recInfo&&'instructions',r.f.devices&&'trusted devices',r.f.recStatus],'noRec','Incomplete recovery information')},
+ Folders(){return`<h1>Folders</h1><form id="folderf" class="row card"><input name="n" class="grow" style="width:auto" placeholder="New folder name" required maxlength="40"><button class="p">Add folder</button></form><div class="card">${S.data.folders.map((f,i)=>`<div class="item"><span class="grow">📁 ${esc(f)} <span class="mut">${S.data.records.filter(r=>r.folder===f).length} items</span></span><button data-a="openFolder" data-i="${i}">Open</button><button data-a="renFolder" data-i="${i}">Rename</button><button class="d" data-a="delFolder" data-i="${i}">Delete</button></div>`).join('')}</div>`},
+ All(){return listView('All records')},
+ Generator(){return`<h1>Password generator</h1>${genHTML()}`},
+ Security(){
+  const A=analyze(), L=logins().filter(r=>{const x=A.info.get(r.id);return x.weak||x.reused||x.breached||x.no2fa||x.short});
+  return`<h1>Security</h1><div class="card"><strong style="font-size:34px">${A.score??'—'}</strong> / 100<div class="mut">Weighted by share of logins: weak 35, reused 25, breached 25, no 2FA 10, incomplete recovery 5.</div></div><div class="card"><b>Breach check</b><p class="mut">Optional. Asks Have I Been Pwned about each password by sending only the first 5 characters of its SHA-1 fingerprint. Your passwords never leave this device. Needs internet; the service sees your IP address.</p><button data-a="breach">Check passwords now</button> <span id="bmsg" class="mut"></span></div><div class="card">${L.map(r=>{const x=A.info.get(r.id),t=[];if(x.breached)t.push(`Found in ${r.breach.count.toLocaleString()} breach records: change it now.`);if(x.common)t.push('Based on a common password.');if(x.weak)t.push('Weak: replace with a generated password.');else if(x.short)t.push('Shorter than 12 characters.');if(x.reused)t.push('Reused: give this account its own password.');if(x.no2fa)t.push('Turn on two-factor authentication, or record that you have.');return`<div class="item"><div class="grow"><b>${esc(r.f.name)}</b><div class="mut">${t.map(esc).join('<br>')}<br>${r.breach?.pwAt===r.pwChanged&&r.breach?'Breach check: '+day(r.breach.at)+(r.breach.count?'':', not found'):'Not breach-checked'}</div></div><button data-a="view" data-id="${r.id}">Open</button></div>`}).join('')||'<p class="mut">No issues found.</p>'}</div>`;
+ },
+ 'Backup & import'(){return`<h1>Backup & import</h1><div class="card"><b>Encrypted backup</b><p class="mut">Contains the whole vault, locked with your current master password and recovery key. Last download: ${day(S.data.lastBackup)}.</p><button class="p" data-a="backup">Download encrypted backup</button></div><form class="card" id="restoref"><b>Verify or restore a backup</b><label>Backup file<input type="file" name="file" accept=".vault,.json" required></label><label>Master password of that backup<input type="password" name="pw" required autocomplete="off"></label><div class="row" style="margin-top:10px"><button value="verify">Verify only</button><button value="merge">Merge into this vault</button><button class="d" value="replace">Replace this vault</button></div><p id="rmsg"></p></form><div class="card"><b>Import CSV</b><p class="mut">Exports from Chrome, Edge, Firefox, Bitwarden, LastPass, 1Password and similar. Delete the CSV afterwards: it is not encrypted.</p><input type="file" id="csv" accept=".csv,text/csv"></div><form class="card" id="exportf"><b class="bad">Unencrypted CSV export</b><p class="mut">Anyone who opens this file sees every password. Exports accounts and email logins only. Avoid opening it in a spreadsheet, which can run cells as formulas.</p><label>Master password<input type="password" name="pw" required autocomplete="off"></label><label>Type EXPORT to confirm<input name="ok" required autocomplete="off"></label><button class="d" style="margin-top:10px">Export unencrypted CSV</button></form>`},
+ Settings(){const s=S.data.settings,o=(v,c,t)=>`<option value="${v}" ${v==c?'selected':''}>${t}</option>`;return`<h1>Settings</h1><div class="card"><label>Theme<select data-set="theme">${o('dark',s.theme,'Dark')}${o('light',s.theme,'Light')}</select></label><label>Auto-lock after inactivity<select data-set="lockMin">${[1,5,15,30].map(n=>o(n,s.lockMin,n+' minutes')).join('')}</select></label><label>Clear copied secrets after<select data-set="clipSec">${[15,30,60].map(n=>o(n,s.clipSec,n+' seconds')).join('')}</select></label></div><form class="card" id="pwf"><b>Change master password</b><p class="mut">Creates new encryption keys and a new recovery key. Old backups still open with their old password.</p><label>Current password<input type="password" name="old" required autocomplete="current-password"></label><label>New password<input type="password" name="pw" required autocomplete="new-password"></label><label>Repeat new password<input type="password" name="pw2" required autocomplete="new-password"></label><button style="margin-top:10px">Change password</button><p class="bad" id="perr"></p></form><div class="card"><button class="d" data-a="wipe">Delete this vault from this device</button></div>`}
+};
+function secList(title,help,parts,key,label){
+  const A=analyze(), L=logins().filter(r=>!query||[r.f.name,emailOf(r),r.f.username].join(' ').toLowerCase().includes(query.toLowerCase()));
+  const row=r=>`<div class="item"><div class="grow"><b>${esc(r.f.name)}</b><div class="mut">${esc(parts(r).filter(Boolean).join(' · '))}</div></div><button data-a="edit" data-id="${r.id}">Update</button></div>`;
+  const bad=L.filter(r=>A.info.get(r.id)[key]), good=L.filter(r=>!A.info.get(r.id)[key]);
+  return`<h1>${title}</h1><p class="mut">${help}</p><h2>${label} (${bad.length})</h2><div class="card">${bad.map(row).join('')||'<p class="mut">None.</p>'}</div><h2>The rest (${good.length})</h2><div class="card">${good.map(row).join('')||'<p class="mut">None.</p>'}</div>`;
+}
+function render(){
+  if(!S)return;
+  if(view==='Generator'&&$('#gen'))return;
+  $('#view').innerHTML=VIEWS[view]();
+  $$('nav [data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===view));
+  if(view==='Generator')regen();
+}
+
+/* ---------- generator ---------- */
+const G={mode:'chars',len:20,words:5,upper:true,lower:true,num:true,sym:true,ex:''};
+function rint(n){const lim=Math.floor(2**32/n)*n,a=new Uint32Array(1);do crypto.getRandomValues(a);while(a[0]>=lim);return a[0]%n}
+function generate(){
+  if(G.mode==='words'){
+    const C='bdfghjklmnprstvz',V='aeiou',syl=()=>C[rint(16)]+V[rint(5)]+C[rint(16)];
+    return{p:Array.from({length:G.words},()=>syl()+syl()).join('-'),bits:Math.round(G.words*2*Math.log2(16*5*16))};
+  }
+  const sets=[G.upper&&'ABCDEFGHIJKLMNOPQRSTUVWXYZ',G.lower&&'abcdefghijklmnopqrstuvwxyz',G.num&&'0123456789',G.sym&&'!@#$%^&*()-_=+[]{};:,.?'].filter(Boolean).map(s=>[...s].filter(c=>!G.ex.includes(c)).join('')).filter(Boolean);
+  if(!sets.length)return{p:'',bits:0};
+  const all=sets.join('');let p;
+  do p=Array.from({length:G.len},()=>all[rint(all.length)]).join('');while(!sets.every(s=>[...p].some(c=>s.includes(c))));
+  return{p,bits:Math.round(G.len*Math.log2(all.length))};
+}
+function genHTML(use){
+  const c=(k,t)=>`<label><input type="checkbox" data-g="${k}" ${G[k]?'checked':''}> ${t}</label>`;
+  return`<div class="card" id="gen"><p class="card"><code id="gout"></code></p><div class="mut" id="gbits"></div><label>Style<select data-g="mode"><option value="chars">Random characters</option><option value="words" ${G.mode==='words'?'selected':''}>Memorable passphrase (made-up pronounceable words)</option></select></label><label>Character password length: <b id="lv">${G.len}</b><input type="range" min="8" max="64" data-g="len" value="${G.len}"></label><label>Passphrase words: <b id="wv">${G.words}</b><input type="range" min="3" max="10" data-g="words" value="${G.words}"></label>${c('upper','Uppercase')}${c('lower','Lowercase')}${c('num','Numbers')}${c('sym','Special characters')}<label>Excluded characters<input data-g="ex" value="${esc(G.ex)}" autocomplete="off"></label><div class="row" style="margin-top:10px"><button type="button" data-a="regen">Regenerate</button><button type="button" data-a="copygen">Copy</button>${use?'<button type="button" class="p" data-a="usegen">Use this password</button>':''}</div></div>`;
+}
+function regen(){const{p,bits}=generate();$('#gout').textContent=p;$('#gbits').textContent=p?`About ${bits} bits of randomness`:'Choose at least one character type'}
+
+/* ---------- dialogs ---------- */
+function modal(h){const d=$('#dlg');d.innerHTML=h;d.open||d.showModal();d.scrollTop=0}
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e.t);e.t=setTimeout(()=>e.style.display='none',3500)}
+async function copy(text){
+  try{await navigator.clipboard.writeText(text)}catch{return toast('Copy was blocked by the browser. Reveal and copy by hand.')}
+  const sec=S.data.settings.clipSec;clearTimeout(clipTimer);
+  clipTimer=setTimeout(()=>navigator.clipboard.writeText('').catch(()=>{}),sec*1000);
+  toast(`Copied. Will try to clear in ${sec}s.`);
+}
+const isSecret=t=>['password','secret','secretarea'].includes(t);
+function fieldsOf(r){return[...TYPES[r.type].fields.filter(f=>f[0]!=='_h'&&f[0]!=='name'&&f[2]!=='linked').map(([k,l,t])=>({k,l,v:k==='password'?pwOf(r):r.f[k],secret:isSecret(t)})),...r.custom.map((c,i)=>({k:'c'+i,l:c.k,v:c.v,secret:c.secret}))].filter(x=>x.v)}
+function viewRecord(r){
+  const url=r.f.url&&host(r.f.url)?(/^https?:\/\//i.test(r.f.url)?r.f.url:'https://'+r.f.url):'';
+  const linked=r.type==='email'?recs('account').filter(a=>(a.f.email||'').toLowerCase()===r.f.name.toLowerCase()):[];
+  modal(`<h1>${esc(r.f.name)}</h1><div class="mut">${esc([TYPES[r.type].label,r.folder,...r.tags.map(t=>'#'+t)].filter(Boolean).join(' · '))}</div>${fieldsOf(r).map(x=>`<div class="item"><div class="grow"><div class="mut">${esc(x.l)}</div><div class="secret" data-val="${x.k}">${x.secret?'••••••••':esc(x.v)}</div></div>${x.secret?`<button data-a="reveal" data-id="${r.id}" data-k="${x.k}">Reveal</button>`:''}<button data-a="copyf" data-id="${r.id}" data-k="${x.k}">Copy</button></div>`).join('')}${url?`<p><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open website ↗</a></p>`:''}${r.type==='email'?`<h2>Accounts using this email</h2>${linked.map(a=>`<button data-a="view" data-id="${a.id}">${esc(a.f.name)}</button> `).join('')||'<p class="mut">None recorded.</p>'}`:''}<p class="mut">Created ${day(r.created)} · Modified ${day(r.modified)}</p><div class="row"><button class="p" data-a="edit" data-id="${r.id}">Edit</button><button data-a="fav" data-id="${r.id}">${r.fav?'★ Unfavorite':'☆ Favorite'}</button><button class="d" data-a="del" data-id="${r.id}">Delete</button><button data-a="close">Close</button></div>`);
+}
+const customRow=c=>`<div class="row cust" style="margin-top:6px"><input placeholder="Field name" value="${esc(c.k)}" style="width:30%" autocomplete="off"><input type="${c.secret?'password':'text'}" placeholder="Value" value="${esc(c.v)}" class="grow" style="width:auto" autocomplete="off"><label style="margin:0"><input type="checkbox" ${c.secret?'checked':''}> hide</label><button type="button" data-a="rmc" aria-label="Remove field">✕</button></div>`;
+function editRecord(type,r){
+  const f=r?.f||{};
+  const field=([k,l,t='text',o,req])=>{
+    if(k==='_h')return`<h2>${l}</h2>`;
+    const v=esc(f[k]), a=`name="${k}" ${req?'required':''} autocomplete="off"`;
+    let c;
+    if(t==='select')c=`<select ${a}>${o.map(x=>`<option ${x===f[k]?'selected':''}>${esc(x)}</option>`).join('')}</select>`;
+    else if(t==='linked')c=`<select ${a}><option value="">None</option>${recs('account').map(x=>`<option value="${x.id}" ${x.id===f[k]?'selected':''}>${esc(x.f.name)}</option>`).join('')}</select>`;
+    else if(t==='area')c=`<textarea ${a} rows="3">${v}</textarea>`;
+    else if(t==='secretarea')c=`<textarea ${a} rows="4" style="-webkit-text-security:disc" data-masked spellcheck="false">${v?'\n'+v:''}</textarea>`;
+    else if(t==='emailref')c=`<input type="email" ${a} value="${v}" list="emails"><datalist id="emails">${recs('email').map(x=>`<option value="${esc(x.f.name)}">`).join('')}</datalist>`;
+    else c=`<input type="${isSecret(t)?'password':t==='url'?'text':t}" ${a} value="${v}" ${isSecret(t)?'data-masked':''} spellcheck="false">`;
+    const extra=isSecret(t)?`<div class="row"><button type="button" data-a="unmask" data-k="${k}">Show / hide</button>${t==='password'?'<button type="button" data-a="gendlg">Generate</button>':''}</div>`:'';
+    return`<label>${l}${c}</label>${extra}`;
+  };
+  modal(`<h1>${r?'Edit':'Add'} ${TYPES[type].label}</h1><form id="recf" data-type="${type}" data-id="${r?.id||''}">${TYPES[type].fields.map(field).join('')}<div id="genslot"></div><h2>Organize</h2><label>Folder<select name="_folder"><option value="">None</option>${S.data.folders.map(x=>`<option ${x===r?.folder?'selected':''}>${esc(x)}</option>`).join('')}</select></label><label>Tags (comma separated)<input name="_tags" value="${esc(r?.tags.join(', '))}" autocomplete="off"></label><label><input type="checkbox" name="_fav" ${r?.fav?'checked':''}> Favorite</label><h2>Custom fields</h2><div id="customs">${(r?.custom||[]).map(customRow).join('')}</div><button type="button" data-a="addc">+ Custom field</button><div class="row" style="margin-top:16px"><button class="p">Save</button><button type="button" data-a="close">Cancel</button></div></form>`);
+}
+async function saveRecord(form){
+  const d=new FormData(form), type=form.dataset.type, old=byId(form.dataset.id), f={};
+  for(const[k,,t]of TYPES[type].fields)if(k!=='_h'){let v=d.get(k)??'';if(!isSecret(t))v=v.trim();else v=v.replace(/\r\n/g,'\n');f[k]=v}
+  if(!f.name)return toast('A name is required.');
+  const custom=$$('#customs .cust').map(e=>{const[k,v,h]=e.querySelectorAll('input');return{k:k.value.trim(),v:v.value,secret:h.checked}}).filter(c=>c.k||c.v);
+  const t=now(), r={id:old?.id||uid(),type,f,custom,folder:d.get('_folder'),tags:d.get('_tags').split(',').map(s=>s.trim()).filter(Boolean),fav:!!d.get('_fav'),created:old?.created||t,modified:t,accessed:old?.accessed||'',pwChanged:old&&old.f.password===f.password?old.pwChanged:t,breach:old?.breach};
+  if(old)S.data.records[S.data.records.indexOf(old)]=r;else S.data.records.push(r);
+  $('#dlg').close();$('#dlg').innerHTML='';
+  await save();render();toast('Saved and encrypted.');
+}
+
+/* ---------- import, export, backup ---------- */
+function parseCSV(s){
+  const rows=[[]];let cell='',q=false;s=s.replace(/^\uFEFF/,'');
+  for(let i=0;i<s.length;i++){const c=s[i];
+    if(q){if(c==='"'){if(s[i+1]==='"'){cell+='"';i++}else q=false}else cell+=c}
+    else if(c==='"'&&!cell)q=true;
+    else if(c===','){rows.at(-1).push(cell);cell=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&s[i+1]==='\n')i++;rows.at(-1).push(cell);cell='';rows.push([])}
+    else cell+=c}
+  if(q)throw new Error('The CSV has an unclosed quote.');
+  rows.at(-1).push(cell);return rows.filter(r=>r.some(x=>x!==''));
+}
+async function importCSV(file){
+  const[head,...rows]=parseCSV(await file.text());
+  const H=(head||[]).map(h=>h.trim().toLowerCase());
+  const col=(...n)=>{for(const x of n){const i=H.indexOf(x);if(i>=0)return i}return-1};
+  const m={name:col('name','title','account'),url:col('url','login_uri','website','web site'),username:col('username','login_username','user','login'),email:col('email'),password:col('password','login_password'),notes:col('notes','note','extra','comments'),totp:col('totp','login_totp','otpauth'),folder:col('folder','grouping')};
+  if(m.password<0)return toast('No password column found. Nothing imported.');
+  const key=f=>JSON.stringify([f.url,f.username,f.password,f.email]);
+  const have=new Set(recs('account').map(r=>key(r.f)));let n=0,skip=0;
+  for(const row of rows){
+    const g=k=>m[k]>=0?(row[m[k]]??''):'';
+    const f={name:g('name')||host(g('url'))||'Imported account',url:g('url'),username:g('username'),email:g('email'),password:g('password'),notes:g('notes'),totp:g('totp'),category:'Other',tfa:'Unknown',recStatus:'Not reviewed'};
+    if(have.has(key(f))){skip++;continue}have.add(key(f));
+    const t=now(),folder=g('folder').trim();
+    if(folder&&!S.data.folders.includes(folder))S.data.folders.push(folder);
+    S.data.records.push({id:uid(),type:'account',f,custom:[],folder,tags:['imported'],fav:false,created:t,modified:t,accessed:'',pwChanged:t});n++;
+  }
+  await save();render();toast(`Imported ${n}, skipped ${skip} duplicates. Now delete the CSV file.`);
+}
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+async function backup(){
+  S.data.lastBackup=now();await save();
+  download(`vault-backup-${now().slice(0,10)}.vault`,JSON.stringify({format:'personal-vault-backup',version:1,vault:S.rec}),'application/json');
+  render();toast('Encrypted backup downloaded.');
+}
+async function doRestore(form,action){
+  const d=new FormData(form), msg=$('#rmsg');msg.textContent='Checking…';msg.className='mut';
+  try{
+    const v=readBackup(await d.get('file').text()), o=await openRecord(v,d.get('pw'));
+    const n=o.data.records.length;
+    if(action==='verify'){msg.textContent=`Backup is good: "${v.label}", ${n} records, saved ${day(v.updated)}.`;msg.className='ok';return}
+    if(action==='replace'){if(!confirm(`Replace everything in this vault with ${n} records from the backup?`)){msg.textContent='';return}S.data=o.data}
+    else{
+      for(const r of o.data.records){const c=byId(r.id);if(!c)S.data.records.push(r);else if(r.modified>c.modified)S.data.records[S.data.records.indexOf(c)]=r}
+      S.data.folders=[...new Set([...S.data.folders,...o.data.folders])];
+    }
+    await save();document.documentElement.dataset.theme=S.data.settings.theme;render();toast('Backup restored.');
+  }catch(e){msg.textContent=e.name==='OperationError'?'Wrong password, or the backup is damaged.':'Could not read that file.';msg.className='bad'}
+}
+async function checkPw(pw){try{(await unwrap(pw,S.rec.pw,S.rec.id)).fill(0);return true}catch{return false}}
+async function breachCheck(){
+  const msg=$('#bmsg'), L=logins().filter(r=>r.f.password), cache=new Map();let found=0,failed=0;
+  for(const[i,r]of L.entries()){
+    if(!S)return;msg.textContent=`Checking ${i+1} of ${L.length}…`;
+    const h=[...new Uint8Array(await crypto.subtle.digest('SHA-1',enc.encode(r.f.password)))].map(b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+    try{
+      const pre=h.slice(0,5);
+      if(!cache.has(pre)){const res=await fetch('https://api.pwnedpasswords.com/range/'+pre,{headers:{'Add-Padding':'true'}});if(!res.ok)throw 0;cache.set(pre,await res.text())}
+      const line=cache.get(pre).split('\n').find(l=>l.startsWith(h.slice(5)+':'));
+      const count=line?Number(line.split(':')[1]):0;if(count)found++;
+      r.breach={count,at:now(),pwAt:r.pwChanged};
+    }catch{failed++}
+  }
+  if(!S)return;await save();render();
+  toast(failed?`${failed} could not be checked (no connection or blocked). ${found} found in breaches.`:`Checked ${L.length}. ${found} found in breaches.`);
+}
+
+/* ---------- events ---------- */
+const ACT={
+  auth:b=>authScreen(b.dataset.v),
+  nav:b=>{view=b.dataset.v;filter=b.dataset.f||'';folderF='';query='';$('#q').value='';$('nav').classList.remove('open');render();scrollTo(0,0)},
+  menu:()=>$('nav').classList.toggle('open'),
+  lock:()=>lock(),
+  close:()=>{$('#dlg').close();$('#dlg').innerHTML=''},
+  add:b=>editRecord(b.dataset.v),
+  edit:b=>{const r=byId(b.dataset.id);editRecord(r.type,r)},
+  async view(b){const r=byId(b.dataset.id);r.accessed=now();viewRecord(r);await save();render()},
+  async fav(b){const r=byId(b.dataset.id);r.fav=!r.fav;viewRecord(r);await save();render()},
+  async del(b){const r=byId(b.dataset.id);if(!confirm(`Permanently delete "${r.f.name}"?`))return;S.data.records=S.data.records.filter(x=>x!==r);ACT.close();await save();render();toast('Deleted.')},
+  reveal(b){const x=fieldsOf(byId(b.dataset.id)).find(x=>x.k===b.dataset.k),e=$(`#dlg [data-val="${b.dataset.k}"]`),show=b.textContent==='Reveal';e.textContent=show?x.v:'••••••••';b.textContent=show?'Hide':'Reveal'},
+  async copyf(b){const r=byId(b.dataset.id),x=fieldsOf(r).find(x=>x.k===b.dataset.k);await copy(x.v);r.accessed=now();await save()},
+  unmask(b){const e=$(`#recf [name="${b.dataset.k}"]`);if(e.tagName==='TEXTAREA')e.style.webkitTextSecurity=e.style.webkitTextSecurity==='none'?'disc':'none';else e.type=e.type==='password'?'text':'password'},
+  gendlg(){if($('#gen'))return $('#gen').remove();$('#recf [name=password]').closest('label').nextElementSibling.insertAdjacentHTML('afterend',genHTML(true));regen()},
+  usegen(){$('#recf [name=password]').value=$('#gout').textContent;$('#gen').remove()},
+  regen:()=>regen(),
+  copygen:()=>copy($('#gout').textContent),
+  addc:()=>$('#customs').insertAdjacentHTML('beforeend',customRow({k:'',v:'',secret:true})),
+  rmc:b=>b.parentElement.remove(),
+  openFolder(b){folderF=S.data.folders[b.dataset.i];view='All';filter='';render()},
+  async renFolder(b){const o=S.data.folders[b.dataset.i],n=prompt('New folder name',o)?.trim();if(!n||n===o)return;if(S.data.folders.includes(n))return toast('That folder already exists.');S.data.folders[b.dataset.i]=n;S.data.records.forEach(r=>{if(r.folder===o){r.folder=n;r.modified=now()}});await save();render()},
+  async delFolder(b){const o=S.data.folders[b.dataset.i];if(!confirm(`Delete folder "${o}"? Its records are kept.`))return;S.data.folders.splice(b.dataset.i,1);S.data.records.forEach(r=>{if(r.folder===o)r.folder=''});await save();render()},
+  backup:()=>backup(),
+  async breach(b){if(!confirm('Contact api.pwnedpasswords.com with partial password fingerprints?'))return;b.disabled=true;await breachCheck()},
+  async wipe(){if(prompt('This erases this vault from this device. Type DELETE to confirm.')!=='DELETE')return;const id=S.rec.id;await saving;await idb('readwrite',s=>s.delete(id));lock()}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b||(!S&&b.dataset.a!=='auth'))return;ACT[b.dataset.a](b)});
+document.addEventListener('submit',async e=>{
+  e.preventDefault();const f=e.target, d=new FormData(f);
+  if(f.id==='authf')return onAuth(f);
+  if(!S)return;
+  if(f.id==='recf')return saveRecord(f);
+  if(f.id==='restoref')return doRestore(f,e.submitter.value);
+  if(f.id==='folderf'){const n=d.get('n').trim();if(n&&!S.data.folders.includes(n)){S.data.folders.push(n);await save();render()}else toast('That folder already exists.');return}
+  if(f.id==='exportf'){
+    if(d.get('ok')!=='EXPORT'||!await checkPw(d.get('pw')))return toast('Export cancelled: wrong password or confirmation.');
+    const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+    const rows=[['name','url','username','email','password','notes','totp','folder'],...logins().map(r=>[r.f.name,r.f.url,r.f.username,emailOf(r),pwOf(r),r.f.notes,r.f.totp,r.folder])];
+    download('vault-export-UNENCRYPTED.csv',rows.map(r=>r.map(q).join(',')).join('\r\n'),'text/csv');f.reset();return;
+  }
+  if(f.id==='pwf'){
+    const err=$('#perr'),pw=d.get('pw');
+    if([...pw].length<12||strength(pw).common)return err.textContent='Use at least 12 characters and avoid common passwords.';
+    if(pw!==d.get('pw2'))return err.textContent='New passwords do not match.';
+    if(!await checkPw(d.get('old')))return err.textContent='Current password is wrong.';
+    f.reset();err.textContent='';await rekey(pw);
+  }
+});
+document.addEventListener('input',e=>{
+  const t=e.target;
+  if(t.id==='q'){query=t.value;if(S){if(['Dashboard','Folders','Generator','Security','Settings','Backup & import'].includes(view))view='All';render()}}
+  if(t.dataset.g){G[t.dataset.g]=t.type==='checkbox'?t.checked:t.type==='range'?+t.value:t.value;$('#lv').textContent=G.len;$('#wv').textContent=G.words;regen()}
+});
+document.addEventListener('change',async e=>{
+  const t=e.target;if(!S)return;
+  if(t.id==='filter'){filter=t.value;render()}
+  if(t.id==='folderF'){folderF=t.value;render()}
+  if(t.dataset.set){const k=t.dataset.set;S.data.settings[k]=k==='theme'?t.value:+t.value;document.documentElement.dataset.theme=S.data.settings.theme;await save()}
+  if(t.id==='csv'&&t.files[0]){try{await importCSV(t.files[0])}catch(x){toast(x.message)}}
+});
+/* Escape key must not leave secrets sitting in a closed dialog */
+$('#dlg').addEventListener('close',()=>{if(!$('#dlg').open)$('#dlg').innerHTML=''});
+authScreen();
+</script>
+</body>
+</html>
